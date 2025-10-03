@@ -57,6 +57,15 @@ fn parse_map_dirs(s: &str) -> anyhow::Result<(PathBuf, PathBuf)> {
     Ok((parts[0].into(), parts[1].into()))
 }
 
+#[cfg(feature = "structopt")]
+fn parse_env_var(s: &str) -> anyhow::Result<(String, String)> {
+    let parts: Vec<&str> = s.split("=").collect();
+    if parts.len() != 2 {
+        anyhow::bail!("must contain exactly one equal sign ('=')");
+    }
+    Ok((parts[0].into(), parts[1].into()))
+}
+
 /// Wizer: the WebAssembly pre-initializer!
 ///
 /// Don't wait for your Wasm module to initialize itself, pre-initialize it!
@@ -178,6 +187,20 @@ pub struct Wizer {
     )]
     inherit_env: Option<bool>,
 
+    /// Environment variables to set for the WASI module during initialization.
+    ///
+    /// These environment variables will be available to the WebAssembly module
+    /// when it runs. The format is `NAME=VALUE` where both the name and value
+    /// are strings. Multiple environment variables can be set by providing
+    /// multiple `--env` options.
+    ///
+    /// Example: `--env PATH=/usr/bin --env DEBUG=true`
+    #[cfg_attr(
+        feature = "structopt",
+        structopt(long = "env", value_name = "NAME=VALUE", parse(try_from_str = parse_env_var))
+    )]
+    envs: HashMap<String, String>,
+
     /// After initialization, should the Wasm module still export the
     /// initialization function?
     ///
@@ -253,6 +276,7 @@ impl std::fmt::Debug for Wizer {
             make_linker: _,
             inherit_stdio,
             inherit_env,
+            envs,
             keep_init_func,
             dirs,
             map_dirs,
@@ -270,6 +294,7 @@ impl std::fmt::Debug for Wizer {
             .field("make_linker", &"..")
             .field("inherit_stdio", &inherit_stdio)
             .field("inherit_env", &inherit_env)
+            .field("envs", &envs)
             .field("keep_init_func", &keep_init_func)
             .field("dirs", &dirs)
             .field("map_dirs", &map_dirs)
@@ -334,6 +359,7 @@ impl Wizer {
             make_linker: None,
             inherit_stdio: None,
             inherit_env: None,
+            envs: HashMap::new(),
             keep_init_func: None,
             dirs: vec![],
             map_dirs: vec![],
@@ -473,6 +499,15 @@ impl Wizer {
     /// Defaults to `false`.
     pub fn inherit_env(&mut self, inherit: bool) -> &mut Self {
         self.inherit_env = Some(inherit);
+        self
+    }
+
+    /// When using WASI during initialization, which environment variables should be
+    /// set?
+    ///
+    /// None are set by default.
+    pub fn env(&mut self, name: impl Into<String>, value: impl Into<String>) -> &mut Self {
+        self.envs.insert(name.into(), value.into());
         self
     }
 
@@ -773,6 +808,9 @@ impl Wizer {
         }
         if self.inherit_env.unwrap_or(DEFAULT_INHERIT_ENV) {
             ctx.inherit_env()?;
+        }
+        for (name, value) in &self.envs {
+            ctx.env(name, value);
         }
         for dir in &self.dirs {
             log::debug!("Preopening directory: {}", dir.display());
